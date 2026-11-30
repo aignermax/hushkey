@@ -1,7 +1,8 @@
 //! hushkey's own virtual keyboard (/dev/uinput) for the paste chord and
 //! the Caps Lock restore. It sits below the display server, so X11 and
 //! every Wayland compositor take its keys like a real keyboard's. Writing
-//! /dev/uinput needs the Python installer's udev rule (group `input`).
+//! /dev/uinput needs hushkey's udev rule ([`super::access`]) or the Python
+//! installer's (group `input`).
 //!
 //! Keys are sent by position (evdev codes), not by character: fine for
 //! chords like Ctrl+V on the usual layouts, useless for typing text.
@@ -38,8 +39,8 @@ fn create() -> Result<Keyboard, String> {
         .and_then(|b| b.build())
         .map_err(|e| {
             format!(
-                "/dev/uinput: {e} (hushkey needs write access to it: the 'input' group \
-                 and the udev rule from the installer)"
+                "/dev/uinput: {e} (hushkey needs write access to it: on Wayland, \
+                 start hushkey again and allow it when asked)"
             )
         })?;
     Ok(Keyboard {

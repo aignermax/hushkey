@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MessageBoxW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage,
-    MB_ICONERROR, MB_OK, MSG, PM_REMOVE, QS_ALLINPUT, WM_QUIT,
+    IDYES, MB_ICONERROR, MB_OK, MB_YESNO, MSG, PM_REMOVE, QS_ALLINPUT, WM_QUIT,
 };
 
 use crate::config;
@@ -40,21 +40,35 @@ pub fn init() {
 }
 
 pub fn fatal(message: &str) -> ExitCode {
+    could_not_start(message, None);
+    ExitCode::FAILURE
+}
+
+/// [`fatal`], with a yes/no `question` after the error. True: yes.
+pub fn fatal_offering(message: &str, question: &str) -> bool {
+    could_not_start(message, Some(question))
+}
+
+fn could_not_start(message: &str, question: Option<&str>) -> bool {
     log::line(&format!("fatal: {message}"));
-    let text: Vec<u16> = format!("hushkey could not start:\n\n{message}")
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
+    let (text, buttons) = match question {
+        Some(q) => (
+            format!("hushkey could not start:\n\n{message}\n\n{q}"),
+            MB_YESNO,
+        ),
+        None => (format!("hushkey could not start:\n\n{message}"), MB_OK),
+    };
+    let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     let title: Vec<u16> = "hushkey".encode_utf16().chain(Some(0)).collect();
-    unsafe {
+    let answer = unsafe {
         MessageBoxW(
             ptr::null_mut(),
             text.as_ptr(),
             title.as_ptr(),
-            MB_OK | MB_ICONERROR,
+            buttons | MB_ICONERROR,
         )
     };
-    ExitCode::FAILURE
+    question.is_some() && answer == IDYES
 }
 
 /// True if another hushkey (Rust) already runs in this session. Otherwise

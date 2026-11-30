@@ -253,11 +253,17 @@ pub fn python_package() -> bool {
     package_version().is_some_and(|v| python_package_version(&v))
 }
 
+/// Take away the udev rule hushkey wrote to read the keyboard on Wayland
+/// ([`super::access`]); asks for the password where it is there.
+pub fn remove_access_rule() -> Result<(), String> {
+    super::access::remove_rule()
+}
+
 /// Run `args` as root, the password asked for in the desktop's own
 /// dialog (polkit's `pkexec`); what they print goes to the log. `what`
 /// names the step in an error; `input` is what they read (pkexec passes
 /// it on). `Ok(false)`: the user dismissed the dialog, and nothing ran.
-fn as_root(what: &str, args: &[&str], input: Stdio) -> Result<bool, String> {
+pub(super) fn as_root(what: &str, args: &[&str], input: Stdio) -> Result<bool, String> {
     let out = match Command::new("pkexec").args(args).stdin(input).output() {
         Ok(out) => out,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

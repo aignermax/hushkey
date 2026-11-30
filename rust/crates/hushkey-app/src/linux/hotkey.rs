@@ -1,8 +1,9 @@
 //! The push-to-talk key, read from the keyboards in /dev/input (evdev) on
 //! its own thread. X11 has no reliable global key-up and Wayland gives
 //! clients no global keys at all; the kernel devices work under both.
-//! Reading them needs the `input` group (the Python installer's udev rule
-//! and group, or `sudo usermod -aG input $USER`). Without it an X11
+//! Reading them needs permission: hushkey's udev rule, which it offers to
+//! put in place ([`super::access`]), or the `input` group (the Python
+//! installer's, or `sudo usermod -aG input $USER`). Without it an X11
 //! session still works: the X server reports the key instead
 //! ([`super::xkey`]), as it did for the Python hushkey.
 //!
@@ -278,8 +279,27 @@ enum Source {
 }
 
 /// What to do when neither /dev/input nor an X server can tell the key.
-const NO_ACCESS: &str = "hushkey may not read the keyboard (/dev/input/event*): add \
-     yourself to the 'input' group (sudo usermod -aG input $USER) and log in again";
+const NO_ACCESS: &str = "hushkey may not read the keyboard (/dev/input/event*): on \
+     Wayland, start hushkey again and allow it when asked, or add yourself to the \
+     'input' group (sudo usermod -aG input $USER) and log in again";
+
+/// Whether the key cannot be read from /dev/input for want of permission:
+/// no keyboard there opens, and some node is denied. As [`source`] counts
+/// it, without its log lines.
+pub fn denied() -> bool {
+    let Ok(paths) = nodes() else {
+        return false;
+    };
+    let mut denied = false;
+    for path in &paths {
+        match open(path, KeyCode::KEY_A) {
+            Ok(_) => return false,
+            Err(Skip::Denied) => denied = true,
+            Err(Skip::NotKeyboard) => {}
+        }
+    }
+    denied
+}
 
 /// Decide where the key comes from, after `watcher` looked at /dev/input.
 /// The one decision both the app and the Python handover go by

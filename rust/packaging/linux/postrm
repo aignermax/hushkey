@@ -2,13 +2,15 @@
 # hushkey postrm: give back what postinst took.
 #
 # The udev rule, the menu entry and the program are dpkg's own and go by
-# themselves. Settings, history and the downloaded model live in the users'
+# themselves; the rule hushkey writes when it is allowed to read the
+# keyboard on Wayland (70-hushkey.rules) is not, and goes here. Settings, history and the downloaded model live in the users'
 # homes and are kept: a purge cannot reach into a home safely, and losing a
 # 1 GB model to an accidental purge would be unkind.
 set -e
 case "${1:-}" in
   remove|purge)
     rm -f /etc/modules-load.d/hushkey-uinput.conf
+    rm -f /etc/udev/rules.d/70-hushkey.rules
     command -v udevadm >/dev/null 2>&1 &&
         udevadm control --reload-rules >/dev/null 2>&1 || true
     ;;

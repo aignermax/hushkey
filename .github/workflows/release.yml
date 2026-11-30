@@ -260,9 +260,13 @@ jobs:
           # The upgrade path matters most: the Python package's leftovers
           # in system locations have to be gone.
           test ! -e /etc/udev/rules.d/99-whisper-ptt-uinput.rules
+          # The rule the app writes when allowed to read the keyboard on
+          # Wayland is not dpkg's: the postrm takes it along.
+          echo '# test' | sudo tee /etc/udev/rules.d/70-hushkey.rules >/dev/null
           sudo apt-get remove -y hushkey
           test ! -e /usr/bin/hushkey
           test ! -e /usr/share/applications/hushkey.desktop
+          test ! -e /etc/udev/rules.d/70-hushkey.rules
 
       - uses: actions/upload-artifact@v4
         with:
