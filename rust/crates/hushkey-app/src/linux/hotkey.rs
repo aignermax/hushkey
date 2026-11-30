@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::os::fd::AsRawFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -69,6 +69,7 @@ pub fn since_last_seen() -> Option<Duration> {
 pub fn forget_press() {}
 
 /// Why a device node was not opened.
+#[derive(Debug, PartialEq)]
 enum Skip {
     Denied,
     NotKeyboard,
@@ -77,10 +78,10 @@ enum Skip {
 /// Open `path` if it is a keyboard with `key`.
 fn open(path: &PathBuf, key: KeyCode) -> Result<Device, Skip> {
     let device = Device::open(path).map_err(|e| match e.kind() {
-        // Only a keyboard out of reach counts: hushkey's udev rule opens
-        // keyboards, not lid switches, power buttons and mice, and those
-        // must not stand for a keyboard that is not there yet.
-        ErrorKind::PermissionDenied if keyboard_in_sysfs(path, key) != Some(false) => Skip::Denied,
+        ErrorKind::PermissionDenied => denied_as(
+            Path::new(super::access::RULE_PATH).exists(),
+            keyboard_in_sysfs(path, key),
+        ),
         _ => Skip::NotKeyboard,
     })?;
     if device.name().is_some_and(|name| IGNORED.contains(&name)) {
@@ -97,9 +98,30 @@ fn open(path: &PathBuf, key: KeyCode) -> Result<Device, Skip> {
     Ok(device)
 }
 
+/// What a node hushkey may not open counts as. Without hushkey's rule,
+/// any denied node is a keyboard out of reach: the question whether to
+/// allow access goes by it ([`super::access`]), also before a Bluetooth
+/// keyboard is there. With the rule, which opens keyboards only, just a
+/// keyboard: a lid switch or mouse must not stand for a keyboard that is
+/// not there yet. `keyboard`: what sysfs says the node is.
+fn denied_as(rule_in_place: bool, keyboard: Option<bool>) -> Skip {
+    if rule_in_place && keyboard == Some(false) {
+        Skip::NotKeyboard
+    } else {
+        Skip::Denied
+    }
+}
+
+/// What the node at `path` stands for now: its input device (`input17`),
+/// which the kernel never hands out twice, while event numbers come back.
+fn identity(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    std::fs::read_link(format!("/sys/class/input/{name}/device")).ok()
+}
+
 /// Whether the node at `path` is a keyboard with `key`, as sysfs tells
 /// anyone: for a node hushkey may not open. `None` where it cannot say.
-fn keyboard_in_sysfs(path: &std::path::Path, key: KeyCode) -> Option<bool> {
+fn keyboard_in_sysfs(path: &Path, key: KeyCode) -> Option<bool> {
     let name = path.file_name()?.to_str()?;
     let bits =
         std::fs::read_to_string(format!("/sys/class/input/{name}/device/capabilities/key")).ok()?;
@@ -109,7 +131,10 @@ fn keyboard_in_sysfs(path: &std::path::Path, key: KeyCode) -> Option<bool> {
 /// Whether `key` is set in a sysfs key bitmap: hex words of a C `long`,
 /// the most significant first.
 fn has_key(bits: &str, key: KeyCode) -> bool {
-    let word_bits = std::mem::size_of::<libc::c_ulong>() * 8;
+    has_key_in(bits, key, std::mem::size_of::<libc::c_ulong>() * 8)
+}
+
+fn has_key_in(bits: &str, key: KeyCode, word_bits: usize) -> bool {
     let words: Vec<&str> = bits.split_whitespace().collect();
     let n = usize::from(key.code());
     let Some(index) = words.len().checked_sub(1 + n / word_bits) else {
@@ -168,9 +193,10 @@ struct Watcher {
     key: KeyCode,
     press: Press,
     devices: HashMap<PathBuf, Device>,
-    /// Nodes looked at that are not keyboards, so a rescan only opens new
-    /// ones.
-    skipped: Vec<PathBuf>,
+    /// Nodes looked at that are not keyboards, with what they stood for
+    /// ([`identity`]), so a rescan only opens new ones — and a keyboard
+    /// that came back under a mouse's old event number.
+    skipped: HashMap<PathBuf, Option<PathBuf>>,
 }
 
 impl Watcher {
@@ -183,7 +209,7 @@ impl Watcher {
                 pressed: None,
             },
             devices: HashMap::new(),
-            skipped: Vec::new(),
+            skipped: HashMap::new(),
         }
     }
 
@@ -191,10 +217,11 @@ impl Watcher {
     /// could not be read.
     fn scan(&mut self) -> std::io::Result<usize> {
         let paths = nodes()?;
-        self.skipped.retain(|p| paths.contains(p));
+        self.skipped
+            .retain(|p, was| paths.contains(p) && identity(p) == *was);
         let mut denied = 0;
         for path in paths {
-            if self.devices.contains_key(&path) || self.skipped.contains(&path) {
+            if self.devices.contains_key(&path) || self.skipped.contains_key(&path) {
                 continue;
             }
             match open(&path, self.key) {
@@ -209,7 +236,10 @@ impl Watcher {
                 // A node just plugged in may be unreadable until udev has
                 // set its group: try it again next time.
                 Err(Skip::Denied) => denied += 1,
-                Err(Skip::NotKeyboard) => self.skipped.push(path),
+                Err(Skip::NotKeyboard) => {
+                    let was = identity(&path);
+                    self.skipped.insert(path, was);
+                }
             }
         }
         Ok(denied)
@@ -252,9 +282,16 @@ impl Watcher {
 
     fn run(mut self, stop: Arc<AtomicBool>) {
         let mut scanned = Instant::now();
+        let mut told = false;
         while !stop.load(Ordering::SeqCst) {
             if scanned.elapsed() > RESCAN {
-                let _ = self.scan();
+                let denied = self.scan().unwrap_or(0);
+                // A keyboard came that may not be read, and none is: the
+                // key does nothing, and the log is all that can say so.
+                if denied > 0 && self.devices.is_empty() && !told {
+                    log::line(&format!("key: {NO_ACCESS}"));
+                    told = true;
+                }
                 scanned = Instant::now();
             }
             let paths: Vec<PathBuf> = self.devices.keys().cloned().collect();
@@ -426,6 +463,30 @@ impl Drop for Hotkey {
 mod tests {
     use super::*;
     use crate::config::{self, KEYS};
+
+    #[test]
+    fn a_denied_node_counts_as_a_keyboard_unless_the_rule_says_otherwise() {
+        // Without the rule anything denied may be the keyboard: ask.
+        assert_eq!(denied_as(false, Some(false)), Skip::Denied);
+        assert_eq!(denied_as(false, Some(true)), Skip::Denied);
+        assert_eq!(denied_as(false, None), Skip::Denied);
+        // With it only keyboards: a lid switch does not stand for one.
+        assert_eq!(denied_as(true, Some(false)), Skip::NotKeyboard);
+        assert_eq!(denied_as(true, Some(true)), Skip::Denied);
+        assert_eq!(denied_as(true, None), Skip::Denied);
+    }
+
+    #[test]
+    fn sysfs_bitmaps_in_32_bit_words() {
+        // The laptop keyboard below, as a 32-bit program reads it.
+        let keyboard = "4 2000007 ff803078 f800d001 feffffdf ffcfffff ffffffff fffffffe\n";
+        assert!(has_key_in(keyboard, KeyCode::KEY_A, 32));
+        assert!(has_key_in(keyboard, KeyCode::KEY_CAPSLOCK, 32));
+        assert!(has_key_in(keyboard, KeyCode::KEY_F12, 32));
+        let power = "100000 0 0 0\n";
+        assert!(has_key_in(power, KeyCode::KEY_POWER, 32));
+        assert!(!has_key_in(power, KeyCode::KEY_A, 32));
+    }
 
     #[test]
     #[cfg(target_pointer_width = "64")]

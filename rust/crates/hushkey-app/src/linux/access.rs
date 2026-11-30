@@ -52,18 +52,30 @@ udevadm settle --timeout=10 || true
 "#;
 
 /// The rule at `$1` removed, and the access it gave with it: neither udev
-/// nor logind takes back an ACL once the tag is gone (until a reboot).
-/// The ACLs on the event nodes and /dev/uinput are cleared and the nodes
-/// triggered, so what other rules grant (a joystick's `uaccess`, Steam's
-/// uinput) is put back. The .deb's postrm does the same.
+/// nor logind takes back an ACL once the tag is gone. Cleared where the
+/// rule gave it (the keyboards, /dev/uinput), and those nodes triggered so
+/// what other rules grant (Steam's uinput) comes back. udev's boot-time
+/// note that /dev/uinput is `uaccess`, which logind before systemd 258
+/// hands out at every login, goes too unless another rule asks for it.
+/// The .deb's postrm does the same.
 const REVOKE: &str = r#"set -e
 export LC_ALL=C
 rm -f "$1"
 udevadm control --reload-rules 2>/dev/null || true
 if command -v setfacl >/dev/null 2>&1; then
-    setfacl -b /dev/input/event* /dev/uinput 2>/dev/null || true
+    for node in /dev/input/event*; do
+        [ -e "$node" ] || continue
+        if udevadm info -q property -n "$node" 2>/dev/null | grep -qx 'ID_INPUT_KEYBOARD=1'; then
+            setfacl -b "$node" 2>/dev/null || true
+        fi
+    done
+    setfacl -b /dev/uinput 2>/dev/null || true
 fi
-udevadm trigger --action=change --subsystem-match=input 2>/dev/null || true
+if ! cat /etc/udev/rules.d/*.rules /run/udev/rules.d/*.rules /usr/lib/udev/rules.d/*.rules \
+        /lib/udev/rules.d/*.rules 2>/dev/null | grep 'static_node=uinput' | grep -q uaccess; then
+    rm -f /run/udev/static_node-tags/uaccess/uinput
+fi
+udevadm trigger --action=change --subsystem-match=input --property-match=ID_INPUT_KEYBOARD=1 2>/dev/null || true
 udevadm trigger --action=change --subsystem-match=misc --sysname-match=uinput 2>/dev/null || true
 udevadm settle --timeout=10 2>/dev/null || true
 "#;
@@ -203,6 +215,10 @@ pub fn remove_rule() -> Result<(), String> {
         &["/bin/sh", "-c", REVOKE, "hushkey-access", RULE_PATH],
         Stdio::null(),
     ) {
+        Ok(true) if !super::on_path("setfacl") => Err(format!(
+            "{RULE_PATH} removed; the access it gave stays until the computer restarts \
+             (setfacl, which takes it back, is not installed)"
+        )),
         Ok(true) => {
             log::line(&format!("access: {RULE_PATH} removed"));
             Ok(())
@@ -322,8 +338,18 @@ mod tests {
     fn the_package_removes_the_rule_the_app_writes_and_its_access() {
         let postrm = include_str!("../../../../packaging/linux/postrm");
         assert!(postrm.contains(&format!("rm -f {RULE_PATH}")));
-        assert!(postrm.contains("setfacl -b /dev/input/event* /dev/uinput"));
-        assert!(REVOKE.contains("setfacl -b /dev/input/event* /dev/uinput"));
+        // The same clean-up in both, as the rule gives it.
+        for script in [postrm, REVOKE] {
+            for line in [
+                "grep -qx 'ID_INPUT_KEYBOARD=1'",
+                "setfacl -b /dev/uinput",
+                "rm -f /run/udev/static_node-tags/uaccess/uinput",
+                "udevadm trigger --action=change --subsystem-match=input \
+                 --property-match=ID_INPUT_KEYBOARD=1",
+            ] {
+                assert!(script.contains(line), "{line}");
+            }
+        }
     }
 
     #[test]
