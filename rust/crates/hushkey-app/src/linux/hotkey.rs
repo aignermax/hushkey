@@ -282,16 +282,23 @@ impl Watcher {
 
     fn run(mut self, stop: Arc<AtomicBool>) {
         let mut scanned = Instant::now();
+        // Keyboards are there that may not be read, and none is: the key
+        // does nothing, and the log is all that can say so. Not for one
+        // scan only (a keyboard just plugged in, before udev opened it),
+        // and again after a keyboard was readable meanwhile.
+        let mut locked_out = false;
         let mut told = false;
         while !stop.load(Ordering::SeqCst) {
             if scanned.elapsed() > RESCAN {
-                let denied = self.scan().unwrap_or(0);
-                // A keyboard came that may not be read, and none is: the
-                // key does nothing, and the log is all that can say so.
-                if denied > 0 && self.devices.is_empty() && !told {
+                let denied = self.scan().unwrap_or(0) > 0 && self.devices.is_empty();
+                if denied && locked_out && !told {
                     log::line(&format!("key: {NO_ACCESS}"));
                     told = true;
                 }
+                if !self.devices.is_empty() {
+                    told = false;
+                }
+                locked_out = denied;
                 scanned = Instant::now();
             }
             let paths: Vec<PathBuf> = self.devices.keys().cloned().collect();
