@@ -136,7 +136,9 @@ pub fn run(after_update: bool) -> ExitCode {
     let s = strings::current();
     let config = match Config::load() {
         Ok(c) => c,
-        Err(e) => return could_not_start(&e, config::Updates::default(), after_update),
+        // Without the settings, whether updates may be looked for is unknown:
+        // they are not.
+        Err(e) => return could_not_start(&e, config::Updates::Off, after_update),
     };
     let (tx, rx) = mpsc::channel::<Msg>();
     let network_tx = tx.clone();
@@ -260,13 +262,11 @@ pub fn run(after_update: bool) -> ExitCode {
 }
 
 /// hushkey could not start. Where updates are looked for automatically,
-/// a newer release is offered with the error: what stops this version may
-/// well be fixed there, and without a tray there is nowhere else to offer
-/// it. A version that was itself just started by an update does not offer
-/// one: should a release ever claim a newer version than its program says,
-/// it would be offered again and again.
+/// a newer release is offered with the error ([`offers_update`]): what
+/// stops this version may well be fixed there, and without a tray there is
+/// nowhere else to offer it.
 fn could_not_start(message: &str, updates: config::Updates, after_update: bool) -> ExitCode {
-    if !updates.automatic() || after_update || !platform::setup::updates_itself() {
+    if !offers_update(updates, after_update, platform::setup::updates_itself()) {
         return platform::fatal(message);
     }
     // The error waits on this: not long.
@@ -289,7 +289,7 @@ fn could_not_start(message: &str, updates: config::Updates, after_update: bool) 
         "updating to v{} after a failed start",
         release.version
     ));
-    let failed = match update::install(&release) {
+    let failed = match install_showing_progress(release) {
         Ok(Some(exe)) => match platform::setup::launch(&exe, &["--after-update"]) {
             Ok(()) => return ExitCode::FAILURE,
             Err(e) => e,
@@ -302,6 +302,42 @@ fn could_not_start(message: &str, updates: config::Updates, after_update: bool) 
     };
     log::line(&format!("update failed: {failed}"));
     platform::fatal(&format!("{message}\n\nThe update failed: {failed}"))
+}
+
+/// Whether a start that failed offers an update: where updates are looked
+/// for automatically and this program can install them. Not by a version
+/// that was itself just started by an update: should a release ever claim
+/// a newer version than its program says, it would be offered again and
+/// again.
+fn offers_update(updates: config::Updates, after_update: bool, updates_itself: bool) -> bool {
+    updates.automatic() && !after_update && updates_itself
+}
+
+/// [`update::install`] on a thread, while the overlay (where it can be
+/// shown at all: it may be what failed) says so — a download, or apt
+/// waiting for a busy package manager, can take a while.
+fn install_showing_progress(release: Release) -> Result<Option<std::path::PathBuf>, String> {
+    let overlay = Overlay::new().ok();
+    if let Some(overlay) = &overlay {
+        overlay.show(GREY, strings::current().update_running);
+    }
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(update::install(&release));
+    });
+    let result = loop {
+        match rx.try_recv() {
+            Ok(result) => break result,
+            Err(mpsc::TryRecvError::Empty) => platform::wait(Duration::from_millis(200)),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                break Err("the update stopped unexpectedly".into())
+            }
+        }
+    };
+    if let Some(overlay) = &overlay {
+        overlay.hide();
+    }
+    result
 }
 
 fn install_hotkey(key: &str, tx: Sender<Msg>) -> Result<Hotkey, String> {
@@ -1726,5 +1762,23 @@ fn warm_up(engine: &Engine) {
             started.elapsed().as_millis()
         )),
         Err(e) => log::line(&format!("warm-up failed: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Updates;
+
+    #[test]
+    fn a_failed_start_offers_an_update_only_where_one_may_be_looked_for() {
+        assert!(offers_update(Updates::Auto, false, true));
+        assert!(offers_update(Updates::Pre, false, true));
+        assert!(!offers_update(Updates::Off, false, true));
+        assert!(!offers_update(Updates::ManualPre, false, true));
+        // Just started by an update: no second round.
+        assert!(!offers_update(Updates::Auto, true, true));
+        // A package manager hushkey does not know installs updates.
+        assert!(!offers_update(Updates::Auto, false, false));
     }
 }

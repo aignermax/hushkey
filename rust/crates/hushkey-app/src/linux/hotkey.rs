@@ -77,7 +77,10 @@ enum Skip {
 /// Open `path` if it is a keyboard with `key`.
 fn open(path: &PathBuf, key: KeyCode) -> Result<Device, Skip> {
     let device = Device::open(path).map_err(|e| match e.kind() {
-        ErrorKind::PermissionDenied => Skip::Denied,
+        // Only a keyboard out of reach counts: hushkey's udev rule opens
+        // keyboards, not lid switches, power buttons and mice, and those
+        // must not stand for a keyboard that is not there yet.
+        ErrorKind::PermissionDenied if keyboard_in_sysfs(path, key) != Some(false) => Skip::Denied,
         _ => Skip::NotKeyboard,
     })?;
     if device.name().is_some_and(|name| IGNORED.contains(&name)) {
@@ -92,6 +95,27 @@ fn open(path: &PathBuf, key: KeyCode) -> Result<Device, Skip> {
         return Err(Skip::NotKeyboard);
     }
     Ok(device)
+}
+
+/// Whether the node at `path` is a keyboard with `key`, as sysfs tells
+/// anyone: for a node hushkey may not open. `None` where it cannot say.
+fn keyboard_in_sysfs(path: &std::path::Path, key: KeyCode) -> Option<bool> {
+    let name = path.file_name()?.to_str()?;
+    let bits =
+        std::fs::read_to_string(format!("/sys/class/input/{name}/device/capabilities/key")).ok()?;
+    Some(has_key(&bits, key) && has_key(&bits, KeyCode::KEY_A))
+}
+
+/// Whether `key` is set in a sysfs key bitmap: hex words of a C `long`,
+/// the most significant first.
+fn has_key(bits: &str, key: KeyCode) -> bool {
+    let word_bits = std::mem::size_of::<libc::c_ulong>() * 8;
+    let words: Vec<&str> = bits.split_whitespace().collect();
+    let n = usize::from(key.code());
+    let Some(index) = words.len().checked_sub(1 + n / word_bits) else {
+        return false;
+    };
+    u64::from_str_radix(words[index], 16).is_ok_and(|word| (word >> (n % word_bits)) & 1 == 1)
 }
 
 /// The event nodes in /dev/input.
@@ -280,12 +304,12 @@ enum Source {
 
 /// What to do when neither /dev/input nor an X server can tell the key.
 const NO_ACCESS: &str = "hushkey may not read the keyboard (/dev/input/event*): on \
-     Wayland, start hushkey again and allow it when asked, or add yourself to the \
-     'input' group (sudo usermod -aG input $USER) and log in again";
+     Wayland hushkey asks for it at start; otherwise add yourself to the 'input' group \
+     (sudo usermod -aG input $USER) and log in again";
 
 /// Whether the key cannot be read from /dev/input for want of permission:
-/// no keyboard there opens, and some node is denied. As [`source`] counts
-/// it, without its log lines.
+/// no keyboard there opens, and some keyboard is denied. As [`source`]
+/// counts it, without its log lines.
 pub fn denied() -> bool {
     let Ok(paths) = nodes() else {
         return false;
@@ -402,6 +426,22 @@ impl Drop for Hotkey {
 mod tests {
     use super::*;
     use crate::config::{self, KEYS};
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn sysfs_tells_keyboards_from_switches() {
+        // A laptop keyboard and a lid switch, as /sys reports them.
+        let keyboard = "402000007 ff803078f800d001 feffffdfffcfffff fffffffffffffffe\n";
+        assert!(has_key(keyboard, KeyCode::KEY_A));
+        assert!(has_key(keyboard, KeyCode::KEY_CAPSLOCK));
+        assert!(has_key(keyboard, KeyCode::KEY_F12));
+        assert!(!has_key("0\n", KeyCode::KEY_A));
+        // A power button: KEY_POWER (116) only.
+        let power = "10000000000000 0\n";
+        assert!(has_key(power, KeyCode::KEY_POWER));
+        assert!(!has_key(power, KeyCode::KEY_A));
+        assert!(!has_key("", KeyCode::KEY_A));
+    }
 
     #[test]
     fn every_config_key_has_an_evdev_code() {

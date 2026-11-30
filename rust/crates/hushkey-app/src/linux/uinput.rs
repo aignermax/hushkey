@@ -39,8 +39,9 @@ fn create() -> Result<Keyboard, String> {
         .and_then(|b| b.build())
         .map_err(|e| {
             format!(
-                "/dev/uinput: {e} (hushkey needs write access to it: on Wayland, \
-                 start hushkey again and allow it when asked)"
+                "/dev/uinput: {e} (hushkey needs write access to it: on Wayland \
+                 hushkey asks for it at start; otherwise a udev rule giving it to \
+                 the 'input' group)"
             )
         })?;
     Ok(Keyboard {

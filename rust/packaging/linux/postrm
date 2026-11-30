@@ -10,9 +10,23 @@ set -e
 case "${1:-}" in
   remove|purge)
     rm -f /etc/modules-load.d/hushkey-uinput.conf
-    rm -f /etc/udev/rules.d/70-hushkey.rules
     command -v udevadm >/dev/null 2>&1 &&
         udevadm control --reload-rules >/dev/null 2>&1 || true
+    # As the app's own uninstall does: the access the rule gave outlives
+    # it (udev and logind leave the ACLs), so clear them and let udev put
+    # back what other rules grant.
+    if [ -e /etc/udev/rules.d/70-hushkey.rules ]; then
+        rm -f /etc/udev/rules.d/70-hushkey.rules
+        if command -v udevadm >/dev/null 2>&1; then
+            udevadm control --reload-rules >/dev/null 2>&1 || true
+            if command -v setfacl >/dev/null 2>&1; then
+                setfacl -b /dev/input/event* /dev/uinput >/dev/null 2>&1 || true
+            fi
+            udevadm trigger --action=change --subsystem-match=input >/dev/null 2>&1 || true
+            udevadm trigger --action=change --subsystem-match=misc \
+                --sysname-match=uinput >/dev/null 2>&1 || true
+        fi
+    fi
     ;;
 esac
 if [ "${1:-}" = purge ]; then

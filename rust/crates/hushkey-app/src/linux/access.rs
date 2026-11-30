@@ -4,12 +4,13 @@
 //! default (group `input`, root).
 //!
 //! One password grants both: a udev rule tags the keyboards and
-//! /dev/uinput `uaccess`, so logind gives whoever is logged in at the
-//! computer (the active local session) access, right away, without logging
-//! in again — the way Steam opens /dev/uinput to its users. That is
-//! narrower than the `input` group (any process of the user, also over
-//! SSH), which still works where an administrator chose it. Uninstalling
-//! takes the rule away again ([`remove_rule`], the .deb's postrm).
+//! /dev/uinput `uaccess`, so the user of the active local session gets
+//! access (an ACL for their uid), right away, without logging in again —
+//! the way Steam opens /dev/uinput to its users. While that user is the
+//! one at the computer, every process of theirs has it (also over SSH);
+//! unlike the `input` group, no one has it otherwise. Uninstalling takes
+//! the rule and the access away again ([`remove_rule`], the .deb's
+//! postrm).
 
 use std::path::Path;
 use std::process::Stdio;
@@ -50,12 +51,21 @@ udevadm trigger --action=change --subsystem-match=misc --sysname-match=uinput
 udevadm settle --timeout=10 || true
 "#;
 
-/// The rule at `$1` removed. Access already given lasts until the session
-/// ends: udev adds the ACLs, logind takes them away.
+/// The rule at `$1` removed, and the access it gave with it: neither udev
+/// nor logind takes back an ACL once the tag is gone (until a reboot).
+/// The ACLs on the event nodes and /dev/uinput are cleared and the nodes
+/// triggered, so what other rules grant (a joystick's `uaccess`, Steam's
+/// uinput) is put back. The .deb's postrm does the same.
 const REVOKE: &str = r#"set -e
 export LC_ALL=C
 rm -f "$1"
 udevadm control --reload-rules 2>/dev/null || true
+if command -v setfacl >/dev/null 2>&1; then
+    setfacl -b /dev/input/event* /dev/uinput 2>/dev/null || true
+fi
+udevadm trigger --action=change --subsystem-match=input 2>/dev/null || true
+udevadm trigger --action=change --subsystem-match=misc --sysname-match=uinput 2>/dev/null || true
+udevadm settle --timeout=10 2>/dev/null || true
 "#;
 
 /// Asked at most once per run: a "no" is not asked again when the key is
@@ -106,6 +116,25 @@ fn missing() -> Missing {
     }
 }
 
+/// What [`offer`] does about what is `missing`.
+#[derive(Debug, PartialEq)]
+enum Step {
+    Nothing,
+    /// The rule is there, and yet: a password would not change that.
+    Explain,
+    Ask,
+}
+
+fn step(missing: Missing, rule_exists: bool) -> Step {
+    if !missing.any() {
+        Step::Nothing
+    } else if rule_exists {
+        Step::Explain
+    } else {
+        Step::Ask
+    }
+}
+
 /// Where hushkey may not read the keyboards or type on Wayland, ask once
 /// whether to allow it, and grant it with the administrator's password.
 /// Not asked where the rule is in place already: then it cannot take
@@ -116,19 +145,21 @@ pub fn offer() -> Option<String> {
         return None;
     }
     let before = missing();
-    if !before.any() {
-        return None;
+    match step(before, Path::new(RULE_PATH).exists()) {
+        Step::Nothing => return None,
+        Step::Explain => {
+            ASKED.store(true, Ordering::SeqCst);
+            log::line(&format!(
+                "access: {RULE_PATH} is in place, yet {} cannot be used in this session",
+                before.describe()
+            ));
+            return Some(format!(
+                "{RULE_PATH} allows it only in the session logged in at the computer itself"
+            ));
+        }
+        Step::Ask => ASKED.store(true, Ordering::SeqCst),
     }
-    ASKED.store(true, Ordering::SeqCst);
     let what = before.describe();
-    if Path::new(RULE_PATH).exists() {
-        log::line(&format!(
-            "access: {RULE_PATH} is in place, yet {what} cannot be used in this session"
-        ));
-        return Some(format!(
-            "{RULE_PATH} allows it only in the session logged in at the computer itself"
-        ));
-    }
     log::line(&format!(
         "access: hushkey may not use {what} in this session; asking to allow it"
     ));
@@ -210,15 +241,16 @@ fn ask(missing: Missing) -> bool {
         "Unter Wayland liest hushkey die Tastatur selbst und fügt über eine virtuelle \
          Tastatur ein; das erlaubt Linux nur mit Freigabe.\n\n\
          Freigeben? Das Passwort wird einmal abgefragt, neu anmelden ist nicht nötig. \
-         Die Freigabe gilt für jeden, der an diesem Computer angemeldet ist: Programme, \
-         die dort laufen, könnten dann ebenfalls die Tastatur lesen und Tasten senden. \
-         Beim Deinstallieren von hushkey wird sie wieder entfernt.",
+         Die Freigabe gilt für jeden, der an diesem Computer angemeldet ist, und \
+         solange er es ist, für alle seine Programme: Sie könnten dann ebenfalls die \
+         Tastatur lesen und Tasten senden. Beim Deinstallieren von hushkey wird sie \
+         wieder entfernt.",
         "On Wayland hushkey reads the keyboard itself and pastes through a virtual \
          keyboard, which Linux allows only with permission.\n\n\
          Allow it? The password is asked once; there is no need to log in again. It \
-         applies to whoever is logged in at this computer: programs running there could \
-         then read the keyboard and send keys as well. Uninstalling hushkey takes it \
-         back.",
+         applies to whoever is logged in at this computer and, while they are, to all \
+         their programs: those could then read the keyboard and send keys as well. \
+         Uninstalling hushkey takes it back.",
     );
     let dialog = gtk::MessageDialog::new(
         None::<&gtk::Window>,
@@ -287,9 +319,33 @@ mod tests {
     }
 
     #[test]
-    fn the_package_removes_the_rule_the_app_writes() {
+    fn the_package_removes_the_rule_the_app_writes_and_its_access() {
         let postrm = include_str!("../../../../packaging/linux/postrm");
         assert!(postrm.contains(&format!("rm -f {RULE_PATH}")));
+        assert!(postrm.contains("setfacl -b /dev/input/event* /dev/uinput"));
+        assert!(REVOKE.contains("setfacl -b /dev/input/event* /dev/uinput"));
+    }
+
+    #[test]
+    fn asked_only_where_something_is_missing_and_the_rule_is_not_there() {
+        let none = Missing {
+            keyboards: false,
+            uinput: false,
+        };
+        let keys = Missing {
+            keyboards: true,
+            uinput: false,
+        };
+        let typing = Missing {
+            keyboards: false,
+            uinput: true,
+        };
+        assert_eq!(step(none, false), Step::Nothing);
+        assert_eq!(step(none, true), Step::Nothing);
+        assert_eq!(step(keys, false), Step::Ask);
+        assert_eq!(step(typing, false), Step::Ask);
+        assert_eq!(step(keys, true), Step::Explain);
+        assert_eq!(step(typing, true), Step::Explain);
     }
 
     #[test]
