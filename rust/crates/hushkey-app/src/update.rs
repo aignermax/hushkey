@@ -1,5 +1,6 @@
 //! Updates from GitHub releases. Never silent: a newer release is offered in
-//! the tray, and installed when the user picks it.
+//! the tray, and installed when the user picks it; a start that fails
+//! offers it with its error instead (the app's `could_not_start`).
 //!
 //! A release qualifies when its tag is a version (`v0.11.0`,
 //! `v0.11.0-rc.2`) and it carries this system's asset and `SHA256SUMS`:
@@ -127,7 +128,13 @@ pub struct Release {
 }
 
 fn agent() -> ureq::Agent {
+    agent_within(None)
+}
+
+/// The agent, with `limit` for each request as a whole where given.
+fn agent_within(limit: Option<Duration>) -> ureq::Agent {
     ureq::Agent::config_builder()
+        .timeout_global(limit)
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .timeout_per_read(Some(Duration::from_secs(60)))
@@ -157,7 +164,17 @@ pub(crate) enum Status {
 
 /// The newest release newer than this program, if any.
 pub fn check(include_pre: bool) -> Result<Option<Release>, String> {
-    let body = agent()
+    check_with(&agent(), include_pre)
+}
+
+/// [`check`], given up after `limit`: for a start that failed, whose error
+/// waits on it.
+pub fn check_within(include_pre: bool, limit: Duration) -> Result<Option<Release>, String> {
+    check_with(&agent_within(Some(limit)), include_pre)
+}
+
+fn check_with(agent: &ureq::Agent, include_pre: bool) -> Result<Option<Release>, String> {
+    let body = agent
         .get(RELEASES)
         .header("Accept", "application/vnd.github+json")
         .call()

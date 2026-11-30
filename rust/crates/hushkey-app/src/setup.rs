@@ -141,6 +141,13 @@ pub fn uninstall() -> Result<(), String> {
     setup::stop_others();
     autostart::set(false)?;
     setup::unregister()?;
+    // The keyboard access it was given on Wayland goes with it; failing
+    // that, the uninstall still goes on, and says how to remove it by hand.
+    #[cfg(target_os = "linux")]
+    if let Err(e) = setup::remove_access_rule() {
+        log::line(&format!("uninstall: {e}"));
+        eprintln!("hushkey: {e}");
+    }
     let installed = setup::installed_exe();
     // Windows cannot remove the running program: uninstall.ps1 runs a
     // copy, and Settings > Apps the installed program itself, which then

@@ -2,7 +2,8 @@
 # hushkey postrm: give back what postinst took.
 #
 # The udev rule, the menu entry and the program are dpkg's own and go by
-# themselves. Settings, history and the downloaded model live in the users'
+# themselves; the rule hushkey writes when it is allowed to read the
+# keyboard on Wayland (70-hushkey.rules) is not, and goes here. Settings, history and the downloaded model live in the users'
 # homes and are kept: a purge cannot reach into a home safely, and losing a
 # 1 GB model to an accidental purge would be unkind.
 set -e
@@ -11,6 +12,34 @@ case "${1:-}" in
     rm -f /etc/modules-load.d/hushkey-uinput.conf
     command -v udevadm >/dev/null 2>&1 &&
         udevadm control --reload-rules >/dev/null 2>&1 || true
+    # As the app's own uninstall does (access.rs, REVOKE): the access the
+    # rule gave outlives it (udev and logind take no ACL back), so clear it
+    # where the rule gave it, drop udev's boot-time uaccess note for
+    # /dev/uinput unless another rule asks for it, and let udev put back
+    # what other rules grant.
+    if [ -e /etc/udev/rules.d/70-hushkey.rules ]; then
+        rm -f /etc/udev/rules.d/70-hushkey.rules
+        if command -v udevadm >/dev/null 2>&1; then
+            udevadm control --reload-rules >/dev/null 2>&1 || true
+            if command -v setfacl >/dev/null 2>&1; then
+                for node in /dev/input/event*; do
+                    [ -e "$node" ] || continue
+                    if udevadm info -q property -n "$node" 2>/dev/null | grep -qx 'ID_INPUT_KEYBOARD=1'; then
+                        setfacl -b "$node" 2>/dev/null || true
+                    fi
+                done
+                setfacl -b /dev/uinput 2>/dev/null || true
+            else
+                echo "hushkey: setfacl is not installed: the keyboard access hushkey was given stays until the computer restarts."
+            fi
+            if ! cat /etc/udev/rules.d/*.rules /run/udev/rules.d/*.rules /usr/lib/udev/rules.d/*.rules \
+                    /lib/udev/rules.d/*.rules 2>/dev/null | grep 'static_node=uinput' | grep -q uaccess; then
+                rm -f /run/udev/static_node-tags/uaccess/uinput
+            fi
+            udevadm trigger --action=change --subsystem-match=input --property-match=ID_INPUT_KEYBOARD=1 >/dev/null 2>&1 || true
+            udevadm trigger --action=change --subsystem-match=misc --sysname-match=uinput >/dev/null 2>&1 || true
+        fi
+    fi
     ;;
 esac
 if [ "${1:-}" = purge ]; then

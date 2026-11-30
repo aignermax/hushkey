@@ -72,6 +72,8 @@ const GUIDE_DONE: Duration = Duration::from_secs(8);
 const GUIDE_UP: Duration = Duration::from_secs(60);
 /// Updates are looked for at start and then this often.
 const UPDATE_CHECK: Duration = Duration::from_secs(4 * 60 * 60);
+/// How long a start that failed looks for an update before saying so.
+const FAILED_START_CHECK: Duration = Duration::from_secs(10);
 
 /// Overlay dot colours, as the Python app's.
 const RED: [u8; 3] = [0xe5, 0x3e, 0x3e];
@@ -134,7 +136,9 @@ pub fn run(after_update: bool) -> ExitCode {
     let s = strings::current();
     let config = match Config::load() {
         Ok(c) => c,
-        Err(e) => return platform::fatal(&e),
+        // Without the settings, whether updates may be looked for is unknown:
+        // they are not.
+        Err(e) => return could_not_start(&e, config::Updates::Off, after_update),
     };
     let (tx, rx) = mpsc::channel::<Msg>();
     let network_tx = tx.clone();
@@ -152,16 +156,16 @@ pub fn run(after_update: bool) -> ExitCode {
     };
     let hotkey = match install_hotkey(&config.key, tx.clone()) {
         Ok(h) => h,
-        Err(e) => return platform::fatal(&e),
+        Err(e) => return could_not_start(&e, config.updates, after_update),
     };
     let old_version = crate::setup::python_leftovers();
     let mut tray = match Tray::new(s, &config, autostart::enabled(), old_version) {
         Ok(t) => t,
-        Err(e) => return platform::fatal(&e),
+        Err(e) => return could_not_start(&e, config.updates, after_update),
     };
     let overlay = match Overlay::new() {
         Ok(o) => o,
-        Err(e) => return platform::fatal(&e),
+        Err(e) => return could_not_start(&e, config.updates, after_update),
     };
     let history = History::load(&config::state_dir().join("history.json"));
     tray.set_history(history.entries());
@@ -255,6 +259,85 @@ pub fn run(after_update: bool) -> ExitCode {
         log::line(&format!("network unavailable: {e}"));
     }
     app.run(rx)
+}
+
+/// hushkey could not start. Where updates are looked for automatically,
+/// a newer release is offered with the error ([`offers_update`]): what
+/// stops this version may well be fixed there, and without a tray there is
+/// nowhere else to offer it.
+fn could_not_start(message: &str, updates: config::Updates, after_update: bool) -> ExitCode {
+    if !offers_update(updates, after_update, platform::setup::updates_itself()) {
+        return platform::fatal(message);
+    }
+    // The error waits on this: not long.
+    let release = match update::check_within(updates.includes_previews(), FAILED_START_CHECK) {
+        Ok(Some(release)) => release,
+        Ok(None) => return platform::fatal(message),
+        Err(e) => {
+            log::line(&format!("update check failed: {e}"));
+            return platform::fatal(message);
+        }
+    };
+    let offer = format!(
+        "hushkey {} is available and may fix this. Install it now?",
+        release.version
+    );
+    if !platform::fatal_offering(message, &offer) {
+        return ExitCode::FAILURE;
+    }
+    log::line(&format!(
+        "updating to v{} after a failed start",
+        release.version
+    ));
+    let failed = match install_showing_progress(release) {
+        Ok(Some(exe)) => match platform::setup::launch(&exe, &["--after-update"]) {
+            Ok(()) => return ExitCode::FAILURE,
+            Err(e) => e,
+        },
+        Ok(None) => {
+            log::line("update cancelled at the password dialog");
+            return ExitCode::FAILURE;
+        }
+        Err(e) => e,
+    };
+    log::line(&format!("update failed: {failed}"));
+    platform::fatal(&format!("{message}\n\nThe update failed: {failed}"))
+}
+
+/// Whether a start that failed offers an update: where updates are looked
+/// for automatically and this program can install them. Not by a version
+/// that was itself just started by an update: should a release ever claim
+/// a newer version than its program says, it would be offered again and
+/// again.
+fn offers_update(updates: config::Updates, after_update: bool, updates_itself: bool) -> bool {
+    updates.automatic() && !after_update && updates_itself
+}
+
+/// [`update::install`] on a thread, while the overlay (where it can be
+/// shown at all: it may be what failed) says so — a download, or apt
+/// waiting for a busy package manager, can take a while.
+fn install_showing_progress(release: Release) -> Result<Option<std::path::PathBuf>, String> {
+    let overlay = Overlay::new().ok();
+    if let Some(overlay) = &overlay {
+        overlay.show(GREY, strings::current().update_running);
+    }
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(update::install(&release));
+    });
+    let result = loop {
+        match rx.try_recv() {
+            Ok(result) => break result,
+            Err(mpsc::TryRecvError::Empty) => platform::wait(Duration::from_millis(200)),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                break Err("the update stopped unexpectedly".into())
+            }
+        }
+    };
+    if let Some(overlay) = &overlay {
+        overlay.hide();
+    }
+    result
 }
 
 fn install_hotkey(key: &str, tx: Sender<Msg>) -> Result<Hotkey, String> {
@@ -1679,5 +1762,23 @@ fn warm_up(engine: &Engine) {
             started.elapsed().as_millis()
         )),
         Err(e) => log::line(&format!("warm-up failed: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Updates;
+
+    #[test]
+    fn a_failed_start_offers_an_update_only_where_one_may_be_looked_for() {
+        assert!(offers_update(Updates::Auto, false, true));
+        assert!(offers_update(Updates::Pre, false, true));
+        assert!(!offers_update(Updates::Off, false, true));
+        assert!(!offers_update(Updates::ManualPre, false, true));
+        // Just started by an update: no second round.
+        assert!(!offers_update(Updates::Auto, true, true));
+        // A package manager hushkey does not know installs updates.
+        assert!(!offers_update(Updates::Auto, false, false));
     }
 }

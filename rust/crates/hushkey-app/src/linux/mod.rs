@@ -3,6 +3,7 @@
 //! overlay, an XDG autostart entry, and the GTK main loop the tray lives
 //! on.
 
+mod access;
 pub mod autostart;
 mod clipboard;
 mod hotkey;
@@ -53,6 +54,16 @@ pub fn init() {
 }
 
 pub fn fatal(message: &str) -> ExitCode {
+    could_not_start(message, None);
+    ExitCode::FAILURE
+}
+
+/// [`fatal`], with a yes/no `question` after the error. True: yes.
+pub fn fatal_offering(message: &str, question: &str) -> bool {
+    could_not_start(message, Some(question))
+}
+
+fn could_not_start(message: &str, question: Option<&str>) -> bool {
     log::line(&format!("fatal: {message}"));
     eprintln!("hushkey: {message}");
     // --install, --uninstall and an unknown argument reach this without
@@ -60,20 +71,30 @@ pub fn fatal(message: &str) -> ExitCode {
     // Without a desktop session (a terminal install over SSH) there is
     // nothing to show a dialog on either; the message above has to do.
     if gtk::init().is_err() {
-        return ExitCode::FAILURE;
+        return false;
     }
+    let (text, buttons) = match question {
+        Some(q) => (
+            format!("hushkey could not start:\n\n{message}\n\n{q}"),
+            gtk::ButtonsType::YesNo,
+        ),
+        None => (
+            format!("hushkey could not start:\n\n{message}"),
+            gtk::ButtonsType::Ok,
+        ),
+    };
     let dialog = gtk::MessageDialog::new(
         None::<&gtk::Window>,
         gtk::DialogFlags::MODAL,
         gtk::MessageType::Error,
-        gtk::ButtonsType::Ok,
-        &format!("hushkey could not start:\n\n{message}"),
+        buttons,
+        &text,
     );
     dialog.set_title("hushkey");
-    dialog.run();
+    let answer = dialog.run();
     dialog.close();
     pump();
-    ExitCode::FAILURE
+    question.is_some() && answer == gtk::ResponseType::Yes
 }
 
 /// Handle the GTK events that are waiting (the tray and its menu live on
@@ -109,7 +130,13 @@ impl Hotkey {
         let code = config::virtual_key(key)
             .and_then(hotkey::key_code)
             .ok_or_else(|| format!("unknown key {key:?}"))?;
-        hotkey::Hotkey::install(code, on_key).map(Hotkey)
+        let refused = access::offer();
+        hotkey::Hotkey::install(code, on_key)
+            .map(Hotkey)
+            .map_err(|e| match refused {
+                Some(why) => format!("{e} ({why})"),
+                None => e,
+            })
     }
 }
 

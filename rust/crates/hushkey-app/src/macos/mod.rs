@@ -84,6 +84,28 @@ pub fn fatal(message: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// [`fatal`], with a yes/no `question` after the error. True: yes.
+pub fn fatal_offering(message: &str, question: &str) -> bool {
+    log::line(&format!("fatal: {message}"));
+    let out = Command::new("osascript")
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "set answer to display alert \"hushkey could not start\" message \
+             ((item 1 of argv) & linefeed & linefeed & (item 2 of argv)) as critical \
+             buttons {\"No\", \"Yes\"} default button \"Yes\"",
+            "-e",
+            "return button returned of answer",
+            "-e",
+            "end run",
+            message,
+            question,
+        ])
+        .output();
+    out.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "Yes")
+}
+
 /// Hand one waiting event to AppKit, if `until` brings one.
 fn next_event(until: &NSDate) -> bool {
     let Some(mtm) = MainThreadMarker::new() else {
