@@ -92,6 +92,12 @@ the usual system dialog.
 While you speak, a small pill at the top of the screen with the mouse shows
 what has been heard so far.
 
+A long dictation is transcribed while you speak: at each pause, the text so
+far is recognized with the final settings and kept. When you release the key
+only the last few seconds are left, so the wait does not grow with the length
+of the dictation (about half a second after two minutes of speech with
+large-v3-turbo on an RX 7600 XT, instead of almost eight).
+
 Click the tray icon to open **Settings**. On Linux, choose **Settings…** in
 the indicator menu. **Dictation** holds the talk key, language, model, GPU
 preference and insertion settings, and shows where recognition runs. **Connections** shows the selected server, measured
@@ -155,7 +161,8 @@ Pair again with **Connect** on the client and a new approval on the host.
 Disabling the server immediately
 stops discovery replies and disconnects its clients.
 
-If a final request fails, the current recording stays temporarily in memory.
+If a final request fails, the current recording stays temporarily in memory
+(of a long dictation, its last part; the text before it is kept with it).
 Use **Retry** or **Discard** in the connection window. Hush-Key checks the
 selected host periodically and looks for its saved identity if its address
 changes. A restored connection leaves the choice to resend the recording

@@ -307,6 +307,10 @@ struct FinalRequest {
     audio: Vec<f32>,
     options: TranscribeOptions,
     failed: bool,
+    /// The dictation's text before this audio: a long dictation is
+    /// transcribed in parts while recording, and only its last part is
+    /// left for the request kept here.
+    before: String,
 }
 impl Recoverable {
     pub fn new(backend: Arc<dyn Transcriber>) -> Self {
@@ -359,6 +363,19 @@ impl Recoverable {
         *self.backend.lock().unwrap_or_else(|p| p.into_inner()) = backend;
     }
 
+    /// Note the text the dictation had before the request kept now (see
+    /// [`hushkey_core::RecordSession::committed_text`]).
+    pub fn keep_before(&self, text: String) {
+        if let Some(request) = self
+            .retained
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_mut()
+        {
+            request.before = text;
+        }
+    }
+
     pub fn retry(&self) -> hushkey_core::Result<Transcript> {
         let request = self
             .retained
@@ -367,7 +384,17 @@ impl Recoverable {
             .clone()
             .filter(|request| request.failed)
             .ok_or_else(|| Error::Transcribe("no failed recording to retry".into()))?;
-        self.transcribe(&request.audio, &request.options)
+        let result = self.transcribe(&request.audio, &request.options);
+        // Kept for a further retry, or a result rejected after all.
+        self.keep_before(request.before.clone());
+        result.map(|mut t| {
+            t.text = [request.before.trim(), t.text.trim()]
+                .into_iter()
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            t
+        })
     }
 }
 impl Transcriber for Recoverable {
@@ -383,11 +410,13 @@ impl Transcriber for Recoverable {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         let result = backend.transcribe_cancellable(audio, options, abort);
-        if options.beam_size > 1 {
+        // A part's audio is sent again with the rest of its recording.
+        if options.beam_size > 1 && !options.part {
             *self.retained.lock().unwrap_or_else(|p| p.into_inner()) = Some(FinalRequest {
                 audio: audio.to_vec(),
                 options: options.clone(),
                 failed: result.is_err(),
+                before: String::new(),
             });
         }
         result
@@ -807,6 +836,34 @@ mod tests {
         assert!(backend.transcribe(&[0.25, -0.5], &options).is_err());
         assert!(backend.has_failed());
         assert_eq!(backend.retry().unwrap().text, "Recovered");
+        assert!(!backend.has_failed());
+        assert!(backend.retry().is_err());
+    }
+
+    #[test]
+    fn a_retry_keeps_the_parts_transcribed_before_the_failed_one() {
+        let backend = Recoverable::new(Arc::new(Flaky(AtomicUsize::new(0))));
+        let options = TranscribeOptions {
+            language: Some("de".into()),
+            ..TranscribeOptions::accurate()
+        };
+        assert!(backend.transcribe(&[0.25, -0.5], &options).is_err());
+        backend.keep_before("Erster Teil.".into());
+        assert_eq!(backend.retry().unwrap().text, "Erster Teil. Recovered");
+        // A result rejected after all is retried with the same start.
+        backend.reject_result();
+        assert_eq!(backend.retry().unwrap().text, "Erster Teil. Recovered");
+    }
+
+    #[test]
+    fn a_failed_part_of_a_recording_going_on_is_not_a_failed_dictation() {
+        let backend = Recoverable::new(Arc::new(Flaky(AtomicUsize::new(0))));
+        let options = TranscribeOptions {
+            language: Some("de".into()),
+            part: true,
+            ..TranscribeOptions::accurate()
+        };
+        assert!(backend.transcribe(&[0.25, -0.5], &options).is_err());
         assert!(!backend.has_failed());
         assert!(backend.retry().is_err());
     }

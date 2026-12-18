@@ -94,6 +94,10 @@ pub struct TranscribeOptions {
     /// model: for audio already cut to speech (listening), where a second
     /// pass would blank its soft onsets and drop short words.
     pub keep_pauses: bool,
+    /// A part of a push-to-talk recording that is still going on, not its
+    /// last: a failure is not final, since the audio is transcribed again
+    /// with the rest. Stays on this computer (not sent to a remote host).
+    pub part: bool,
 }
 
 impl TranscribeOptions {

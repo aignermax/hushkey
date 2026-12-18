@@ -273,6 +273,7 @@ impl Options {
             prompt: self.prompt,
             beam_size: self.beam_size,
             keep_pauses: self.keep_pauses,
+            part: false,
         })
     }
 }

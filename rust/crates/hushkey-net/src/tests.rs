@@ -258,6 +258,7 @@ fn encrypted_roundtrip_and_persisted_pairing() {
         prompt: Some("LAN vocabulary".into()),
         beam_size: 5,
         keep_pauses: true,
+        part: false,
     };
     assert_eq!(
         c.transcribe(&[0.0, -0.25, 1.0, 0.125], &options, None)

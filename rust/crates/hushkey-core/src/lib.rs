@@ -10,6 +10,7 @@
 mod acceleration;
 mod audio;
 mod brain;
+mod chunk;
 pub mod commands;
 pub mod endpoint;
 mod engine;
