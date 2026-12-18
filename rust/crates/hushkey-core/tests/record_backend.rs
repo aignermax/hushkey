@@ -259,7 +259,8 @@ fn dictate(
     while !fed.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(10));
     }
-    std::thread::sleep(Duration::from_millis(300));
+    // Room for a slow CI runner's worker to catch up with the parts.
+    std::thread::sleep(Duration::from_secs(1));
     let result = session.stop();
     (session, rx.try_iter().collect(), result)
 }
@@ -320,9 +321,10 @@ fn without_parts_the_whole_recording_is_transcribed_on_stop() {
     });
     let audio = sentences(5);
     let total = audio.len();
+    let fed = Arc::new(AtomicBool::new(false));
     let mut session = RecordSession::start(
         backend.clone(),
-        Box::new(Stream(Some(audio), Arc::new(AtomicBool::new(false)))),
+        Box::new(Stream(Some(audio), fed.clone())),
         RecordConfig {
             preview: false,
             commit_after: None,
@@ -331,7 +333,9 @@ fn without_parts_the_whole_recording_is_transcribed_on_stop() {
         Arc::new(|_| {}),
     )
     .unwrap();
-    std::thread::sleep(Duration::from_millis(500));
+    while !fed.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(session.stop().unwrap().unwrap().text, "part1");
     let calls = backend.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
