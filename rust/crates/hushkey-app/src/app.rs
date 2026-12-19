@@ -1313,11 +1313,16 @@ impl App {
         self.tray.show(Badge::Transcribing, &text);
         let tx = self.tx.clone();
         let remote_epoch = self.config.remote.as_ref().map(|_| self.connect_generation);
+        let backend = self.backend.clone();
         std::thread::spawn(move || {
             let result = session
                 .stop()
                 .map(|t| t.map(|t| t.text).unwrap_or_default())
                 .map_err(|e| e.to_string());
+            // A retry of the last part must not lose the parts before it.
+            if let Some(backend) = backend {
+                backend.keep_before(session.committed_text());
+            }
             let _ = tx.send(Msg::Dictated(remote_epoch, result));
         });
     }
