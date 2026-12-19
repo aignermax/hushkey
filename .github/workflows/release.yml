@@ -62,7 +62,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build libvulkan-dev libasound2-dev libssl-dev pkg-config \
-            libclang-dev libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libudev-dev
+            libclang-dev libgtk-3-dev libxdo-dev libudev-dev
 
       - uses: actions/cache/restore@v4
         id: shader-cache

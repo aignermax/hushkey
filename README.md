@@ -99,7 +99,10 @@ of the dictation (about half a second after two minutes of speech with
 large-v3-turbo on an RX 7600 XT, instead of almost eight).
 
 Click the tray icon to open **Settings**. On Linux, double-click it (GNOME;
-on KDE a click) or choose **Settings…** in the indicator menu. **Dictation** holds the talk key, language, model, GPU
+on KDE a click) or choose **Settings…** in the indicator menu. The Linux tray
+icon needs a panel that shows StatusNotifierItem icons, as GNOME (with the
+AppIndicator extension Ubuntu ships), KDE, Cinnamon and Xfce (with its
+StatusNotifier plugin) do. **Dictation** holds the talk key, language, model, GPU
 preference and insertion settings, and shows where recognition runs. **Connections** shows the selected server, measured
 response time, host readiness and active clients. **General** holds startup,
 updates, appearance and the running program's version and build identifier.
