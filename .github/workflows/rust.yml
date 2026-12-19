@@ -49,8 +49,8 @@ jobs:
           key: ggml-portable
           env-vars: "VCToolsVersion VCToolsInstallDir VSINSTALLDIR"
 
-      # The app's AppIndicator library is loaded at run time, not linked.
-      - name: ALSA (cpal), OpenSSL (native TLS for brains) and GTK 3 (tray, overlay) headers
+      # The tray talks D-Bus (StatusNotifierItem) and needs no library.
+      - name: ALSA (cpal), OpenSSL (native TLS for brains) and GTK 3 (overlay) headers
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libssl-dev libgtk-3-dev pkg-config
 

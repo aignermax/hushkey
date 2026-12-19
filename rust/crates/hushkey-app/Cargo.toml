@@ -40,13 +40,19 @@ winresource = "0.1"
 tempfile = "3"
 
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
-tray-icon = "0.26"
 eframe = { version = "0.31.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = "0.26"
+
 [target.'cfg(target_os = "linux")'.dependencies]
+# The tray as a StatusNotifierItem over D-Bus (ksni) instead of
+# libappindicator: the desktop then reports activation (a double click in
+# GNOME's AppIndicator extension, a click in KDE), which opens Settings;
+# libappindicator only ever shows the menu.
+tray-icon = { version = "0.26", default-features = false, features = ["ksni"] }
 raw-window-handle = "0.6"
-# tray-icon's menu needs GTK on the main thread; the overlay is a GTK window
-# too. Same version as tray-icon's.
+# The overlay is a GTK window, driven on the main thread.
 gtk = "0.18"
 # The key from /dev/input, and a uinput keyboard for the paste chord.
 evdev = "0.13"

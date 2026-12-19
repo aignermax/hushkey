@@ -1,7 +1,8 @@
 //! hushkey on Linux, X11 and Wayland: the key read from /dev/input (evdev),
 //! the clipboard and a uinput keyboard (or xdotool) to insert, a GTK
-//! overlay, an XDG autostart entry, and the GTK main loop the tray lives
-//! on.
+//! overlay, an XDG autostart entry, and the GTK main loop the overlay and
+//! dialogs live on. The tray is a StatusNotifierItem served over D-Bus from
+//! its own thread.
 
 mod access;
 pub mod autostart;
@@ -97,7 +98,7 @@ fn could_not_start(message: &str, question: Option<&str>) -> bool {
     question.is_some() && answer == gtk::ResponseType::Yes
 }
 
-/// Handle the GTK events that are waiting (the tray and its menu live on
+/// Handle the GTK events that are waiting (the overlay and dialogs live on
 /// them). False once the app is asked to quit (a signal).
 pub fn pump() -> bool {
     while gtk::events_pending() {
