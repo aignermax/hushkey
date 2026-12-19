@@ -272,8 +272,10 @@ impl Tray {
             .map_err(err)?;
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu.clone()))
-            // AppIndicator hosts on Linux expose the menu instead of click events.
-            .with_menu_on_left_click(cfg!(target_os = "linux"))
+            // A left click opens Settings (icon_action). On Linux the desktop
+            // decides: its activation (a double click in GNOME, a click in
+            // KDE) arrives as that click, the menu comes on its own.
+            .with_menu_on_left_click(false)
             .with_tooltip("hushkey")
             .with_icon(image(Badge::Loading))
             .build()

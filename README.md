@@ -98,8 +98,8 @@ only the last few seconds are left, so the wait does not grow with the length
 of the dictation (about half a second after two minutes of speech with
 large-v3-turbo on an RX 7600 XT, instead of almost eight).
 
-Click the tray icon to open **Settings**. On Linux, choose **Settings…** in
-the indicator menu. **Dictation** holds the talk key, language, model, GPU
+Click the tray icon to open **Settings**. On Linux, double-click it (GNOME;
+on KDE a click) or choose **Settings…** in the indicator menu. **Dictation** holds the talk key, language, model, GPU
 preference and insertion settings, and shows where recognition runs. **Connections** shows the selected server, measured
 response time, host readiness and active clients. **General** holds startup,
 updates, appearance and the running program's version and build identifier.
